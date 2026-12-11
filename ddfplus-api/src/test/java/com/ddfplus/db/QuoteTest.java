@@ -6,6 +6,10 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 
 import static org.junit.Assert.*;
@@ -159,6 +163,135 @@ public class QuoteTest {
 		assertNotEquals(referenceVolatilityPrice,c.getCombinedSession().getReferenceVolatilityPrice());
 		assertEquals(referenceVolatilityPrice.getTradeDate(),c.getCombinedSession().getReferenceVolatilityPrice().getTradeDate());
 		assertEquals(referenceVolatilityPrice.getVolatility(),c.getCombinedSession().getReferenceVolatilityPrice().getVolatility(),0.001);
+	}
+
+	// ---- T session (extended hours) display: US equities pre-market, post-market and overnight ----
+
+	private static final ZoneId NEW_YORK = ZoneId.of("America/New_York");
+	private static final LocalDate DEC_09 = LocalDate.of(2026, 12, 9);
+	private static final LocalDate DEC_10 = LocalDate.of(2026, 12, 10);
+
+	private static Quote equityQuote(LocalDate currentTradeDate) {
+		Quote q = new Quote(new SymbolInfo("NVDA", "Nvidia Corp", "NASDAQ", 'A', null, 1));
+		q.getCombinedSession().setDayCode(new DDFDate(currentTradeDate.atStartOfDay(Quote.ZONE_ID_CHICAGO)));
+		return q;
+	}
+
+	// jerq stores NY trade timestamps shifted to the New York wall clock read as Chicago time (adjustTsForTZ)
+	private static Session addTSession(Quote q, LocalDate tradeDate, LocalDateTime lastTradeNewYork, float last) {
+		Session t = q.createSession(new DDFDate(tradeDate.atStartOfDay(Quote.ZONE_ID_CHICAGO)), 'T');
+		t.setLast(last);
+		t.setTradeTimestamp(lastTradeNewYork.atZone(Quote.ZONE_ID_CHICAGO).toInstant().toEpochMilli());
+		return t;
+	}
+
+	private static void setNowNewYork(Quote q, LocalDateTime nowNewYork) {
+		q.setClock(Clock.fixed(nowNewYork.atZone(NEW_YORK).toInstant(), Quote.ZONE_ID_CHICAGO));
+	}
+
+	private static JSONObject toJson(Quote q) {
+		JSONObject obj = new JSONObject("{" + q.toJSONString() + "}");
+		return obj.getJSONObject(q.getSymbolInfo().getSymbol());
+	}
+
+	@Test
+	public void tSession_overnightBeforeRollover_shown() {
+		// 9:31pm ET Dec 9: current session still Dec 9, overnight trade belongs to Dec 10
+		Quote q = equityQuote(DEC_09);
+		addTSession(q, DEC_10, DEC_09.atTime(21, 30), 132.87f);
+		setNowNewYork(q, DEC_09.atTime(21, 31));
+		JSONObject json = toJson(q);
+		assertFalse(json.isNull("t_session"));
+		assertEquals(132.87, json.getJSONObject("t_session").getDouble("last"), 0.001);
+	}
+
+	@Test
+	public void tSession_overnightAfterRollover_shown() {
+		// 9:31pm ET Dec 9, current session already rolled to Dec 10 (this was hidden before the fix)
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_09.atTime(21, 30), 132.87f);
+		setNowNewYork(q, DEC_09.atTime(21, 31));
+		assertFalse(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_overnightAfterMidnight_shown() {
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_10.atTime(1, 30), 132.87f);
+		setNowNewYork(q, DEC_10.atTime(1, 31));
+		assertFalse(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_preMarket_shown() {
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_10.atTime(7, 0), 132.87f);
+		setNowNewYork(q, DEC_10.atTime(7, 1));
+		assertFalse(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_regularHours_preMarketLastShown() {
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_10.atTime(9, 20), 132.87f);
+		setNowNewYork(q, DEC_10.atTime(14, 0));
+		assertFalse(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_afterClose_stalePreMarketLastHidden() {
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_10.atTime(9, 20), 132.87f);
+		setNowNewYork(q, DEC_10.atTime(16, 30));
+		assertTrue(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_postMarket_shown() {
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_10.atTime(17, 30), 133.10f);
+		setNowNewYork(q, DEC_10.atTime(17, 31));
+		assertFalse(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_afterClose_overnightOnlyLastHidden() {
+		// Illiquid stock: its only T trade was overnight, 11pm ET the evening before the trade date
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, DEC_10, DEC_09.atTime(23, 0), 132.87f);
+		setNowNewYork(q, DEC_10.atTime(16, 30));
+		assertTrue(toJson(q).isNull("t_session"));
+	}
+
+	@Test
+	public void tSession_newerTradeDateWins() {
+		// Current session Dec 9 has its post-market T session; overnight trading for Dec 10 has started
+		Quote q = equityQuote(DEC_09);
+		addTSession(q, DEC_09, DEC_09.atTime(17, 30), 131.00f);
+		addTSession(q, DEC_10, DEC_09.atTime(21, 30), 132.87f);
+		setNowNewYork(q, DEC_09.atTime(21, 31));
+		assertEquals(132.87, toJson(q).getJSONObject("t_session").getDouble("last"), 0.001);
+	}
+
+	@Test
+	public void tSession_olderTradeDateWithSameDayCodeIgnored() {
+		// Nov 10 and Dec 10 share day code '0'; a month-old T session must not be shown
+		Quote q = equityQuote(DEC_10);
+		addTSession(q, LocalDate.of(2026, 11, 10), LocalDateTime.of(2026, 11, 10, 17, 30), 120.00f);
+		setNowNewYork(q, DEC_10.atTime(10, 0));
+		assertTrue(toJson(q).isNull("t_session"));
+		assertNull(q.getTSession(q.getCombinedSession()));
+	}
+
+	@Test
+	public void tSession_noTSession_unaffected() {
+		// Non-equity markets have no T session: no t_session, last_t null
+		Quote q = new Quote(new SymbolInfo("ZCH27", "Corn", "CBOT", '2', null, 1));
+		q.getCombinedSession().setDayCode(new DDFDate(DEC_10.atStartOfDay(Quote.ZONE_ID_CHICAGO)));
+		setNowNewYork(q, DEC_10.atTime(21, 30));
+		JSONObject json = toJson(q);
+		assertTrue(json.isNull("t_session"));
+		assertTrue(json.isNull("last_t"));
 	}
 
 }

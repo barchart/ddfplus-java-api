@@ -37,7 +37,7 @@ public class Quote implements Cloneable, Serializable {
     private static final long serialVersionUID = 9094149815858170620L;
     private static final char BASECODE_DECIMALS_TWO = 'B';
 
-    private final Clock clock = Clock.system(ZONE_ID_CHICAGO);
+    private Clock clock = Clock.system(ZONE_ID_CHICAGO);
     private volatile String _ddfExchange = "";
     private final SymbolInfo _symbolInfo;
     // Request symbol can be short symbol
@@ -384,6 +384,46 @@ public class Quote implements Cloneable, Serializable {
     }
 
     /**
+     * Returns the 'T' (extended hours) session to show alongside the given current session: the T session with the
+     * newest trade date on or after the current session's trade date.
+     * <p>
+     * A T session can be for a later trade date than the current session: US equities overnight trading (9pm-4am ET)
+     * belongs to the next trade date and starts before the current session rolls over. Dates are compared, not day
+     * codes, because day codes repeat every month.
+     *
+     * @param current Current session, normally the combined session.
+     * @return The T session, or null if there is none.
+     */
+    public Session getTSession(Session current) {
+        if (current == null) {
+            return null;
+        }
+        if (current.getDay() == null) {
+            // No date to compare, fall back to the day code
+            return getSession(current.getDayCode(), 'T');
+        }
+        LocalDate currentDate = current.getDay().getDate().toLocalDate();
+        Session result = null;
+        LocalDate resultDate = null;
+        for (Session session : _sessions) {
+            if (session.getSessionCode() != 'T' || session.getDay() == null) {
+                continue;
+            }
+            LocalDate date = session.getDay().getDate().toLocalDate();
+            if (!date.isBefore(currentDate) && (resultDate == null || date.isAfter(resultDate))) {
+                result = session;
+                resultDate = date;
+            }
+        }
+        return result;
+    }
+
+    // For testing
+    void setClock(Clock clock) {
+        this.clock = clock;
+    }
+
+    /**
      * Returns the symbol of the Quote object, e.g. IBM or ZNZ7
      *
      * @return <B>String</B> The symbol
@@ -550,7 +590,7 @@ public class Quote implements Cloneable, Serializable {
         }
 
         Session session = this._combinedSession;
-        Session session_t = this.getSession(this._combinedSession.getDayCode(), 'T');
+        Session session_t = this.getTSession(this._combinedSession);
 
         boolean useZSessionAsCurrentSession = isZSessionNewerThanCurrentSession();
         boolean useZSessionForCurrentSession = isZSessionForCurrentSession();
@@ -559,7 +599,7 @@ public class Quote implements Cloneable, Serializable {
         if (useZSessionAsCurrentSession) {
             session = _zSession;
             previousSession = _combinedSession;
-            session_t = this.getSession(this._zSession.getDayCode(), 'T');
+            session_t = this.getTSession(this._zSession);
         }
 
         String symbol = this._symbolInfo.getSymbol();
@@ -747,25 +787,18 @@ public class Quote implements Cloneable, Serializable {
         if ((session_t != null) && (session_t.getLast() != ParserHelper.DDFAPI_NOVALUE)) {
             boolean display = true;
             if (session_t.getTradeTimestamp() != 0) {
+                // Trade timestamps are stored shifted to the exchange's wall clock (jerq adjusts NY instruments +1h),
+                // so reading them in Chicago gives the exchange local time.
                 ZonedDateTime tradeTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(session_t.getTradeTimestamp()), ZONE_ID_CHICAGO);
                 ZonedDateTime now = ZonedDateTime.now(clock);
-                ZonedDateTime currentSessionDate = session.getDay() != null ? session.getDay().getDate() : null;
-                if (currentSessionDate != null && currentSessionDate.getDayOfYear() != tradeTime.getDayOfYear()) {
-                    // T session is not for the current session
-                    if (previousSession.getDay() != null && previousSession.getDay().getDate().getDayOfYear() == tradeTime.getDayOfYear()) {
-                        // T session is from previous session
-                        if (now.getHour() > 15) {
-                            // after trading day don't show
-                            display = false;
-                        } else if (tradeTime.getHour() < 12) {
-                            // during trading, only show if after 12 pm
-                            display = false;
-                        }
-                    }
-                } else if (now.getHour() >= 15) {
-                    // For the current session, only show if trade after 12 pm
-                    display = tradeTime.getHour() >= 12;
+                LocalDate tSessionDate = session_t.getDay() != null ? session_t.getDay().getDate().toLocalDate() : null;
+                if (tSessionDate != null && now.toLocalDate().equals(tSessionDate) && now.getHour() >= 15) {
+                    // After the close of the T session's trade date: only show post-market trades of that trade date.
+                    // Hides a pre-market last, and an overnight last from the evening before the trade date.
+                    display = tradeTime.toLocalDate().equals(tSessionDate) && tradeTime.getHour() >= 12;
                 }
+                // Otherwise show it: pre-market and regular hours, and overnight trading for the next trade date,
+                // which starts the evening before that date.
             }
             if (display) {
                 sb.append(", \"t_session\" : { ");
