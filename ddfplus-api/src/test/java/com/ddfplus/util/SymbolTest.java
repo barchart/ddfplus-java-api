@@ -222,14 +222,41 @@ public class SymbolTest {
 
     @Test
     public void getShortSymbolForDisplay() {
-        assertEquals("NGZ5",Symbol.getShortSymbolForDisplay("NGZ35"));
-        assertEquals("NGO6",Symbol.getShortSymbolForDisplay("NGQ36"));
+        // Relative to the same clock Symbol uses, so the test holds on any date
+        int year = Symbol._currentYear;
+        int month = Symbol._currentMonth;
 
-        assertEquals("NGF6",Symbol.getShortSymbolForDisplay("NGF36"));
-        assertEquals("NGN6",Symbol.getShortSymbolForDisplay("NGN36"));
+        // Under 10 years out: regular month code, 1-digit year (e.g. NGZ35 -> NGZ5 in 2026)
+        assertEquals("NGZ" + digit(year + 9), Symbol.getShortSymbolForDisplay("NGZ" + yy(year + 9)));
 
-        assertEquals("NGN26",Symbol.getShortSymbolForDisplay("NGN26"));
+        // 10 years out, this month or later: extended month code (e.g. NGQ36 -> NGO6 in Aug 2026)
+        assertEquals("NG" + Symbol.getExtendedFuturesMonthCode(month) + digit(year + 10),
+                Symbol.getShortSymbolForDisplay("NG" + Symbol.getFuturesMonthCode(month) + yy(year + 10)));
+        assertEquals("NG" + Symbol.getExtendedFuturesMonthCode(12) + digit(year + 10),
+                Symbol.getShortSymbolForDisplay("NGZ" + yy(year + 10)));
 
+        if (month > 1) {
+            // 10 years out, earlier month: regular code (e.g. NGQ36 -> NGQ6 in Dec 2026)
+            char earlier = Symbol.getFuturesMonthCode(month - 1);
+            assertEquals("NG" + earlier + digit(year + 10),
+                    Symbol.getShortSymbolForDisplay("NG" + earlier + yy(year + 10)));
+
+            // Expired this year: returned unchanged (e.g. NGN26 in Aug 2026)
+            String expired = "NG" + earlier + yy(year);
+            assertEquals(expired, Symbol.getShortSymbolForDisplay(expired));
+        }
+
+        // Expired last year: returned unchanged
+        String lastYear = "NGZ" + yy(year - 1);
+        assertEquals(lastYear, Symbol.getShortSymbolForDisplay(lastYear));
+    }
+
+    private static String yy(int year) {
+        return String.format("%02d", year % 100);
+    }
+
+    private static char digit(int year) {
+        return (char) ('0' + year % 10);
     }
 
 
