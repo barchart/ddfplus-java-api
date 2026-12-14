@@ -143,6 +143,26 @@ public class QuoteTest {
 	}
 
 	@Test
+	public void toJson_mode() {
+		symbolInfo = new SymbolInfo("ZCZ6", "Corn", "CBOT", '2', null, 1);
+		quote = new Quote(symbolInfo);
+		quote.getCombinedSession().setDayCode('1');
+		quote.getCombinedSession().setLast(440.25f);
+
+		String json = quote.toJSONString(1, true, false, "ZCZ26", "H");
+		JSONObject jsonObject = new JSONObject("{" + json + "}").getJSONObject("ZCZ26");
+		assertEquals("H", jsonObject.getString("mode"));
+		// Right after lastupdate, as in the XML quote
+		assertTrue(json, json.matches("(?s).*\"lastupdate\": \\d+, \"mode\": \"H\", \"tzadjustment\".*"));
+
+		// Without a mode the output is as before
+		String withoutMode = quote.toJSONString(1, true, false, "ZCZ26");
+		assertFalse(withoutMode, withoutMode.contains("\"mode\""));
+		assertEquals(withoutMode, quote.toJSONString(1, true, false, "ZCZ26", null));
+		assertEquals(json.replace(", \"mode\": \"H\"", ""), withoutMode);
+	}
+
+	@Test
 	public void cloneTest() {
 		symbolInfo = new SymbolInfo("RCK.VN", "rck", "TSX-V", 'B', null, 1);
 		quote = new Quote(symbolInfo);

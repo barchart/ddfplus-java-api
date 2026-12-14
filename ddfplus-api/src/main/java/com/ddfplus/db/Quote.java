@@ -516,6 +516,14 @@ public class Quote implements Cloneable, Serializable {
     }
 
     public String toJSONString(int version, boolean displayBbo, boolean useEquityExtendedDecimals, String displaySymbol) {
+        return toJSONString(version, displayBbo, useEquityExtendedDecimals, displaySymbol, null);
+    }
+
+    /**
+     * @param mode the quote's data mode (e.g. R realtime, I delayed, D end of day), written as "mode" after
+     *             "lastupdate" as in the XML quote. Left out when null.
+     */
+    public String toJSONString(int version, boolean displayBbo, boolean useEquityExtendedDecimals, String displaySymbol, String mode) {
         char baseCode = this._symbolInfo.getBaseCode();
         boolean opra = this._symbolInfo.getExchange().equals("OPRA");
         // US Exchange Equity
@@ -593,6 +601,9 @@ public class Quote implements Cloneable, Serializable {
         }
 
         sb.append(", \"lastupdate\": " + (new DDFDate(_lastUpdated).toDDFString()));
+        if (mode != null) {
+            sb.append(", \"mode\": \"" + mode + "\"");
+        }
         sb.append(", \"tzadjustment\": " + session.getTzAdjustment());
 
         if (displayBbo && !useZSessionAsCurrentSession) {
